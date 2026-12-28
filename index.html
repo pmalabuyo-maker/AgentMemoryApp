@@ -11,7 +11,7 @@
   body { margin: 0; background: #111; color: #f5f5f5; display: flex; flex-direction: column; height: 100dvh; }
   header { padding: 12px 16px; background: #1c1c1e; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #2c2c2e; }
   header h1 { font-size: 17px; margin: 0; }
-  .btn-group button { background: #2c2c2e; color: #0a84ff; border: none; padding: 6px 10px; border-radius: 8px; font-size: 13px; margin-left: 6px; }
+  .btn-group button { background: #2c2c2e; color: #0a84ff; border: none; padding: 6px 9px; border-radius: 8px; font-size: 13px; margin-left: 5px; }
   #searchBar { padding: 8px 12px; background: #1c1c1e; border-bottom: 1px solid #2c2c2e; }
   #searchInput { width: 100%; padding: 8px 12px; border-radius: 10px; border: none; background: #2c2c2e; color: #fff; font-size: 14px; }
   #chat { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
@@ -21,7 +21,7 @@
   #inputArea { padding: 10px 12px; background: #1c1c1e; display: flex; gap: 8px; border-top: 1px solid #2c2c2e; }
   #promptInput { flex: 1; padding: 10px 14px; border-radius: 20px; border: none; background: #2c2c2e; color: #fff; font-size: 16px; }
   #sendBtn { background: #0a84ff; color: #fff; border: none; border-radius: 20px; padding: 0 16px; font-weight: 600; font-size: 15px; }
-  #settingsModal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); padding: 20px; justify-content: center; align-items: center; }
+  .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); padding: 20px; justify-content: center; align-items: center; z-index: 10; }
   .modal-card { background: #1c1c1e; padding: 20px; border-radius: 16px; width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 12px; }
   .modal-card input, .modal-card textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #3a3a3c; background: #2c2c2e; color: #fff; font-size: 14px; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -32,9 +32,10 @@
   <h1>Agent Memory</h1>
   <div class="btn-group">
     <button onclick="exportMemory()">Export</button>
-    <button onclick="document.getElementById('importFile').click()">Import</button>
+    <button onclick="document.getElementById('importFile').click()">File</button>
+    <button onclick="openPasteModal()">Paste</button>
     <button onclick="openSettings()">Gear</button>
-    <input type="file" id="importFile" accept=".json" style="display:none" onchange="importMemory(event)">
+    <input type="file" id="importFile" style="display:none" onchange="importMemory(event)">
   </div>
 </header>
 <div id="searchBar">
@@ -46,11 +47,22 @@
   <button id="sendBtn" onclick="sendMessage()">Send</button>
 </div>
 
-<div id="settingsModal">
+<div id="pasteModal" class="modal">
+  <div class="modal-card">
+    <h3 style="margin:0">Paste Memory JSON</h3>
+    <textarea id="pasteBox" rows="8" placeholder="Paste [...] JSON transcript here..."></textarea>
+    <div class="modal-actions">
+      <button onclick="closePasteModal()" style="background:#3a3a3c;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Cancel</button>
+      <button onclick="importFromPaste()" style="background:#0a84ff;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Load</button>
+    </div>
+  </div>
+</div>
+
+<div id="settingsModal" class="modal">
   <div class="modal-card">
     <h3 style="margin:0">Agent Config</h3>
     <input type="password" id="apiKey" placeholder="Gemini API Key (AIza...)">
-    <input type="text" id="modelName" placeholder="Model Name (e.g. gemini-2.5-flash)">
+    <input type="text" id="modelName" placeholder="Model Name (e.g. gemini-3.5-flash-lite)">
     <textarea id="sysPrompt" rows="4" placeholder="System Prompt / Persona"></textarea>
     <div class="modal-actions">
       <button onclick="closeSettings()" style="background:#3a3a3c;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Close</button>
@@ -63,7 +75,7 @@
 let messages = JSON.parse(localStorage.getItem('agent_memory_v1') || '[]');
 const defaults = {
   apiKey: '',
-  modelName: 'gemini-2.5-flash',
+  modelName: 'gemini-3.5-flash-lite',
   sysPrompt: 'You are a helpful AI assistant.'
 };
 
@@ -133,10 +145,10 @@ async function sendMessage() {
 }
 
 function exportMemory() {
-  const blob = new Blob([JSON.stringify(messages, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify(messages, null, 2)], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'agent_memory_backup.json';
+  a.download = 'agent_memory_backup.txt';
   a.click();
 }
 
@@ -148,9 +160,19 @@ function importMemory(e) {
     try {
       const imported = JSON.parse(reader.result);
       if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); }
-    } catch { alert('Invalid JSON file.'); }
+    } catch { alert('Invalid JSON content in file.'); }
   };
   reader.readAsText(file);
+}
+
+function openPasteModal() { document.getElementById('pasteBox').value = ''; document.getElementById('pasteModal').style.display = 'flex'; }
+function closePasteModal() { document.getElementById('pasteModal').style.display = 'none'; }
+function importFromPaste() {
+  try {
+    const imported = JSON.parse(document.getElementById('pasteBox').value.trim());
+    if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); closePasteModal(); }
+    else { alert('Must be a [...] JSON list.'); }
+  } catch { alert('Invalid JSON pasted.'); }
 }
 
 function openSettings() {
