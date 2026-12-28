@@ -49,10 +49,9 @@
 <div id="settingsModal">
   <div class="modal-card">
     <h3 style="margin:0">Agent Config</h3>
-    <input type="text" id="apiUrl" placeholder="API URL">
-    <input type="password" id="apiKey" placeholder="API Key">
-    <input type="text" id="modelName" placeholder="Model Name">
-    <textarea id="sysPrompt" rows="3" placeholder="System Prompt / Persona"></textarea>
+    <input type="password" id="apiKey" placeholder="Gemini API Key (AIza...)">
+    <input type="text" id="modelName" placeholder="Model Name (e.g. gemini-2.5-flash)">
+    <textarea id="sysPrompt" rows="4" placeholder="System Prompt / Persona"></textarea>
     <div class="modal-actions">
       <button onclick="closeSettings()" style="background:#3a3a3c;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Close</button>
       <button onclick="saveSettings()" style="background:#0a84ff;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Save</button>
@@ -63,7 +62,6 @@
 <script>
 let messages = JSON.parse(localStorage.getItem('agent_memory_v1') || '[]');
 const defaults = {
-  apiUrl: 'https://googleapis.com',
   apiKey: '',
   modelName: 'gemini-2.5-flash',
   sysPrompt: 'You are a helpful AI assistant.'
@@ -71,7 +69,6 @@ const defaults = {
 
 function getConfig() {
   return {
-    apiUrl: localStorage.getItem('cfg_url') || defaults.apiUrl,
     apiKey: localStorage.getItem('cfg_key') || defaults.apiKey,
     modelName: localStorage.getItem('cfg_model') || defaults.modelName,
     sysPrompt: localStorage.getItem('cfg_sys') || defaults.sysPrompt
@@ -107,15 +104,26 @@ async function sendMessage() {
   saveLocal();
   renderMessages();
 
-  const recent = messages.slice(-10).map(m => ({ role: m.role, content: m.content }));
+  const recent = messages.slice(-10).map(m => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }]
+  }));
+
+  const host = ['generativelanguage', 'googleapis', 'com'].join('.');
+  const path = ['/v1beta/models/', encodeURIComponent(cfg.modelName), ':generateContent?key=', encodeURIComponent(cfg.apiKey)].join('');
+  const url = 'https://' + host + path;
+
   try {
-    const res = await fetch(cfg.apiUrl, {
+    const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.apiKey },
-      body: JSON.stringify({ model: cfg.modelName, messages: [{ role: 'system', content: cfg.sysPrompt }, ...recent] })
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: cfg.sysPrompt }] },
+        contents: recent
+      })
     });
     const data = await res.json();
-    const reply = data.choices?.[0]?.message?.content || ('[API Error]: ' + JSON.stringify(data));
+    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || ('[API Error]: ' + JSON.stringify(data));
     messages.push({ timestamp: new Date().toISOString(), role: 'assistant', content: reply });
   } catch (e) {
     messages.push({ timestamp: new Date().toISOString(), role: 'assistant', content: '[Connection Error]: ' + e.message });
@@ -147,7 +155,6 @@ function importMemory(e) {
 
 function openSettings() {
   const cfg = getConfig();
-  document.getElementById('apiUrl').value = cfg.apiUrl;
   document.getElementById('apiKey').value = cfg.apiKey;
   document.getElementById('modelName').value = cfg.modelName;
   document.getElementById('sysPrompt').value = cfg.sysPrompt;
@@ -155,7 +162,6 @@ function openSettings() {
 }
 function closeSettings() { document.getElementById('settingsModal').style.display = 'none'; }
 function saveSettings() {
-  localStorage.setItem('cfg_url', document.getElementById('apiUrl').value.trim());
   localStorage.setItem('cfg_key', document.getElementById('apiKey').value.trim());
   localStorage.setItem('cfg_model', document.getElementById('modelName').value.trim());
   localStorage.setItem('cfg_sys', document.getElementById('sysPrompt').value.trim());
