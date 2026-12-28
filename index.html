@@ -12,12 +12,18 @@
   header { padding: 12px 16px; background: #1c1c1e; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #2c2c2e; }
   header h1 { font-size: 17px; margin: 0; }
   .btn-group button { background: #2c2c2e; color: #0a84ff; border: none; padding: 6px 9px; border-radius: 8px; font-size: 13px; margin-left: 5px; }
-  #searchBar { padding: 8px 12px; background: #1c1c1e; border-bottom: 1px solid #2c2c2e; }
+  #searchBar { padding: 8px 12px 4px; background: #1c1c1e; }
   #searchInput { width: 100%; padding: 8px 12px; border-radius: 10px; border: none; background: #2c2c2e; color: #fff; font-size: 14px; }
+  #filterBar { display: flex; gap: 6px; overflow-x: auto; padding: 6px 12px 8px; background: #1c1c1e; border-bottom: 1px solid #2c2c2e; }
+  .pill { background: #2c2c2e; color: #aaa; border: none; padding: 5px 10px; border-radius: 14px; font-size: 12px; white-space: nowrap; }
+  .pill.active { background: #0a84ff; color: #fff; font-weight: 600; }
   #chat { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-  .msg { max-width: 85%; padding: 10px 14px; border-radius: 14px; font-size: 15px; line-height: 1.4; white-space: pre-wrap; word-wrap: break-word; }
+  .msg { max-width: 88%; padding: 10px 14px; border-radius: 14px; font-size: 15px; line-height: 1.4; white-space: pre-wrap; word-wrap: break-word; }
   .user { align-self: flex-end; background: #0a84ff; color: #fff; }
   .assistant { align-self: flex-start; background: #2c2c2e; color: #f5f5f5; }
+  .meta { display: flex; justify-content: space-between; align-items: center; font-size: 11px; opacity: 0.85; margin-bottom: 4px; }
+  .tag-btn { background: rgba(255,255,255,0.12); border: none; color: inherit; font-size: 11px; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+  .del-btn { background: none; border: none; color: inherit; font-size: 14px; padding: 0 4px; cursor: pointer; }
   #inputArea { padding: 10px 12px; background: #1c1c1e; display: flex; gap: 8px; border-top: 1px solid #2c2c2e; }
   #promptInput { flex: 1; padding: 10px 14px; border-radius: 20px; border: none; background: #2c2c2e; color: #fff; font-size: 16px; }
   #sendBtn { background: #0a84ff; color: #fff; border: none; border-radius: 20px; padding: 0 16px; font-weight: 600; font-size: 15px; }
@@ -39,17 +45,18 @@
   </div>
 </header>
 <div id="searchBar">
-  <input type="text" id="searchInput" placeholder="Search local memory (0 tokens)..." oninput="renderMessages(this.value)">
+  <input type="text" id="searchInput" placeholder="Search local memory (0 tokens)..." oninput="renderMessages()">
 </div>
+<div id="filterBar"></div>
 <div id="chat"></div>
 <div id="inputArea">
-  <input type="text" id="promptInput" placeholder="Message your agent..." onkeydown="if(event.key==='Enter') sendMessage()">
+  <input type="text" id="promptInput" placeholder="Message or add #Category..." onkeydown="if(event.key==='Enter') sendMessage()">
   <button id="sendBtn" onclick="sendMessage()">Send</button>
 </div>
 <div id="pasteModal" class="modal">
   <div class="modal-card">
     <h3 style="margin:0">Paste Note or JSON</h3>
-    <textarea id="pasteBox" rows="8" placeholder="Paste any text from Cooper, Google, or a JSON list..."></textarea>
+    <textarea id="pasteBox" rows="8" placeholder="Paste text (add #Tag anywhere to create a new folder)..."></textarea>
     <div class="modal-actions">
       <button onclick="closePasteModal()" style="background:#3a3a3c;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Cancel</button>
       <button onclick="importFromPaste()" style="background:#0a84ff;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Save to Vault</button>
@@ -70,10 +77,31 @@
   </div>
 </div>
 <script>
+const BASE_CATEGORIES = new Array('All', 'Articles', 'Diary', 'Legislation', 'Outreach', 'Hold', 'Chat');
+let activeTag = 'All';
 let messages = new Array();
+function formatTag(raw) {
+  const clean = (raw || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!clean) return 'Chat';
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+function autoTag(text) {
+  const str = text || '';
+  const hashMatch = str.match(/(?:^|\s)#([a-zA-Z][a-zA-Z0-9_-]{1,20})/);
+  if (hashMatch) return formatTag(hashMatch.at(1));
+  const t = str.toLowerCase();
+  if (t.includes('vault hold') || t.includes('status: on hold') || t.includes('put on hold')) return 'Hold';
+  if (t.includes('signed: the dyed house') || t.includes('house archive') || t.includes('megawatts') || t.includes('childress') || t.includes('the meter')) return 'Articles';
+  if (t.includes('labor code') || t.includes('510') || t.includes('baaja') || t.includes('six-hour') || t.includes('32-hour')) return 'Legislation';
+  if (t.includes('dyedhouse.com') || t.includes('invite code') || t.includes('outreach') || t.includes('co-sign')) return 'Outreach';
+  if (t.includes('cooper') || t.includes('checkpoint') || t.includes('allied universal') || t.includes('directapply') || t.includes('research rules')) return 'Diary';
+  return 'Chat';
+}
 try {
   const saved = JSON.parse(localStorage.getItem('agent_memory_v1'));
-  if (Array.isArray(saved)) messages = saved;
+  if (Array.isArray(saved)) {
+    messages = saved.map(m => ({ timestamp: m.timestamp || new Date().toISOString(), role: m.role || 'user', content: m.content || '', tag: m.tag || autoTag(m.content) }));
+  }
 } catch (e) {}
 const defaults = { apiKey: '', modelName: 'openrouter/free', sysPrompt: 'You are a helpful AI assistant.' };
 function getConfig() {
@@ -84,14 +112,64 @@ function getConfig() {
   };
 }
 function saveLocal() { localStorage.setItem('agent_memory_v1', JSON.stringify(messages)); }
-function renderMessages(filter = '') {
+function getDynamicCategories() {
+  const cats = BASE_CATEGORIES.slice();
+  messages.forEach(m => { if (m.tag && !cats.includes(m.tag)) cats.push(m.tag); });
+  return cats;
+}
+function renderFilters() {
+  const bar = document.getElementById('filterBar');
+  bar.innerHTML = '';
+  const cats = getDynamicCategories();
+  if (!cats.includes(activeTag)) activeTag = 'All';
+  cats.forEach(cat => {
+    const count = cat === 'All' ? messages.length : messages.filter(m => m.tag === cat).length;
+    const btn = document.createElement('button');
+    btn.className = 'pill' + (activeTag === cat ? ' active' : '');
+    btn.textContent = cat + ' (' + count + ')';
+    btn.onclick = () => { activeTag = cat; renderMessages(); };
+    bar.appendChild(btn);
+  });
+}
+function retagEntry(idx) {
+  const next = prompt('Enter new or existing category name:', messages.at(idx).tag);
+  if (next && next.trim()) {
+    messages.at(idx).tag = formatTag(next.trim());
+    saveLocal();
+    renderMessages();
+  }
+}
+function deleteEntry(idx) {
+  messages.splice(idx, 1);
+  saveLocal();
+  renderMessages();
+}
+function renderMessages() {
+  renderFilters();
   const chat = document.getElementById('chat');
   chat.innerHTML = '';
-  const q = filter.toLowerCase();
-  messages.filter(m => !q || m.content.toLowerCase().includes(q)).forEach(m => {
+  const q = (document.getElementById('searchInput').value || '').toLowerCase();
+  messages.forEach((m, idx) => {
+    if (activeTag !== 'All' && m.tag !== activeTag) return;
+    if (q && !m.content.toLowerCase().includes(q)) return;
     const div = document.createElement('div');
     div.className = 'msg ' + m.role;
-    div.textContent = m.content;
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const label = document.createElement('button');
+    label.className = 'tag-btn';
+    label.textContent = '#' + m.tag;
+    label.onclick = () => retagEntry(idx);
+    const del = document.createElement('button');
+    del.className = 'del-btn';
+    del.textContent = '×';
+    del.onclick = () => deleteEntry(idx);
+    meta.appendChild(label);
+    meta.appendChild(del);
+    const body = document.createElement('div');
+    body.textContent = m.content;
+    div.appendChild(meta);
+    div.appendChild(body);
     chat.appendChild(div);
   });
   chat.scrollTop = chat.scrollHeight;
@@ -117,7 +195,8 @@ async function sendMessage() {
   const cfg = getConfig();
   if (!cfg.apiKey) { alert('Tap Gear to enter your API key first.'); return; }
   input.value = '';
-  messages.push({ timestamp: new Date().toISOString(), role: 'user', content: text });
+  const tag = autoTag(text);
+  messages.push({ timestamp: new Date().toISOString(), role: 'user', content: text, tag: tag });
   saveLocal();
   renderMessages();
   sendBtn.textContent = '...';
@@ -156,7 +235,7 @@ async function sendMessage() {
     } catch (e) { reply = '[Connection Error]: ' + e.message; }
   }
   sendBtn.textContent = 'Send';
-  messages.push({ timestamp: new Date().toISOString(), role: 'assistant', content: reply });
+  messages.push({ timestamp: new Date().toISOString(), role: 'assistant', content: reply, tag: tag });
   saveLocal();
   renderMessages();
 }
@@ -180,9 +259,13 @@ function importMemory(e) {
   reader.onload = () => {
     try {
       const imported = JSON.parse(reader.result);
-      if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); return; }
+      if (Array.isArray(imported)) {
+        imported.forEach(m => messages.push({ timestamp: m.timestamp || new Date().toISOString(), role: m.role || 'user', content: m.content || '', tag: m.tag || autoTag(m.content) }));
+        saveLocal(); renderMessages(); return;
+      }
     } catch (err) {}
-    messages.push({ timestamp: new Date().toISOString(), role: 'user', content: reader.result.trim() });
+    const txt = reader.result.trim();
+    messages.push({ timestamp: new Date().toISOString(), role: 'user', content: txt, tag: autoTag(txt) });
     saveLocal();
     renderMessages();
   };
@@ -195,9 +278,12 @@ function importFromPaste() {
   if (!raw) return;
   try {
     const imported = JSON.parse(raw);
-    if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); closePasteModal(); return; }
+    if (Array.isArray(imported)) {
+      imported.forEach(m => messages.push({ timestamp: m.timestamp || new Date().toISOString(), role: m.role || 'user', content: m.content || '', tag: m.tag || autoTag(m.content) }));
+      saveLocal(); renderMessages(); closePasteModal(); return;
+    }
   } catch (err) {}
-  messages.push({ timestamp: new Date().toISOString(), role: 'user', content: raw });
+  messages.push({ timestamp: new Date().toISOString(), role: 'user', content: raw, tag: autoTag(raw) });
   saveLocal();
   renderMessages();
   closePasteModal();
@@ -216,6 +302,7 @@ function saveSettings() {
   localStorage.setItem('cfg_sys', document.getElementById('sysPrompt').value.trim());
   closeSettings();
 }
+saveLocal();
 renderMessages();
 </script>
 </body>
