@@ -48,19 +48,19 @@
 </div>
 <div id="pasteModal" class="modal">
   <div class="modal-card">
-    <h3 style="margin:0">Paste Memory JSON</h3>
-    <textarea id="pasteBox" rows="8" placeholder="Paste [...] JSON transcript here..."></textarea>
+    <h3 style="margin:0">Paste Note or JSON</h3>
+    <textarea id="pasteBox" rows="8" placeholder="Paste any text from Cooper, Google, or a JSON list..."></textarea>
     <div class="modal-actions">
       <button onclick="closePasteModal()" style="background:#3a3a3c;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Cancel</button>
-      <button onclick="importFromPaste()" style="background:#0a84ff;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Load</button>
+      <button onclick="importFromPaste()" style="background:#0a84ff;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Save to Vault</button>
     </div>
   </div>
 </div>
 <div id="settingsModal" class="modal">
   <div class="modal-card">
     <h3 style="margin:0">Agent Config</h3>
-    <input type="password" id="apiKey" placeholder="Gemini API Key (AIza...)">
-    <input type="text" id="modelName" placeholder="Preferred Model (auto-fallbacks enabled)">
+    <input type="password" id="apiKey" placeholder="API Key (sk-or-v1-... or AIza...)">
+    <input type="text" id="modelName" placeholder="Model (openrouter/free or gemini-3.5-flash-lite)">
     <textarea id="sysPrompt" rows="4" placeholder="System Prompt / Persona"></textarea>
     <div class="modal-actions">
       <button onclick="clearErrors()" style="background:#ff453a;color:#fff;border:none;padding:8px 12px;border-radius:8px;">Clear Errors</button>
@@ -70,8 +70,12 @@
   </div>
 </div>
 <script>
-let messages = JSON.parse(localStorage.getItem('agent_memory_v1') || '[]');
-const defaults = { apiKey: '', modelName: 'gemini-3.5-flash-lite', sysPrompt: 'You are a helpful AI assistant.' };
+let messages = new Array();
+try {
+  const saved = JSON.parse(localStorage.getItem('agent_memory_v1'));
+  if (Array.isArray(saved)) messages = saved;
+} catch (e) {}
+const defaults = { apiKey: '', modelName: 'openrouter/free', sysPrompt: 'You are a helpful AI assistant.' };
 function getConfig() {
   return {
     apiKey: localStorage.getItem('cfg_key') || defaults.apiKey,
@@ -92,18 +96,18 @@ function renderMessages(filter = '') {
   });
   chat.scrollTop = chat.scrollHeight;
 }
-async function getCandidateModels(host, key, preferred) {
-  const list = [preferred];
-  try {
-    const res = await fetch('https://' + host + '/v1beta/models?key=' + encodeURIComponent(key));
-    const data = await res.json();
-    const valid = (data.models || [])
-      .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
-      .map(m => m.name.replace('models/', ''))
-      .filter(n => n.includes('flash') || n.includes('lite') || n.includes('hydrogen') || n.includes('gemma'));
-    valid.forEach(n => { if (!list.includes(n)) list.push(n); });
-  } catch (e) {}
-  return list.slice(0, 6);
+function getRelevantVaultContext(query, recentSlice) {
+  const words = query.toLowerCase().split(/\W+/).filter(w => w.length > 3);
+  if (!words.length) return '';
+  const older = messages.slice(0, Math.max(0, messages.length - recentSlice.length));
+  const scored = older.map(m => {
+    const low = m.content.toLowerCase();
+    let score = 0;
+    words.forEach(w => { if (low.includes(w)) score++; });
+    return { score: score, content: m.content };
+  }).filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 3);
+  if (!scored.length) return '';
+  return '\n\n[Relevant Vault Records]:\n' + scored.map(s => '- ' + s.content.slice(0, 900)).join('\n');
 }
 async function sendMessage() {
   const input = document.getElementById('promptInput');
@@ -113,35 +117,42 @@ async function sendMessage() {
   const cfg = getConfig();
   if (!cfg.apiKey) { alert('Tap Gear to enter your API key first.'); return; }
   input.value = '';
-  sendBtn.textContent = '...';
   messages.push({ timestamp: new Date().toISOString(), role: 'user', content: text });
   saveLocal();
   renderMessages();
-  const cleanMsgs = messages.filter(m => !m.content.startsWith('[API Error]') && !m.content.startsWith('[Connection Error]')).slice(-10);
-  const host = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const modelsToTry = await getCandidateModels(host, cfg.apiKey, cfg.modelName);
+  sendBtn.textContent = '...';
+  const cleanMsgs = messages.filter(m => !m.content.startsWith('[API Error]') && !m.content.startsWith('[Connection Error]') && !m.content.startsWith('{"code":')).slice(-8);
+  const vaultMemory = getRelevantVaultContext(text, cleanMsgs);
+  const fullSystem = cfg.sysPrompt + vaultMemory;
   let reply = '';
-  for (const model of modelsToTry) {
-    const isGemma = model.toLowerCase().includes('gemma');
-    const recent = cleanMsgs.map((m, i) => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: (isGemma && i === 0 && cfg.sysPrompt) ? ('Instructions: ' + cfg.sysPrompt + '\n\n' + m.content) : m.content }]
-    }));
-    const payload = isGemma
-      ? { contents: recent }
-      : { systemInstruction: { parts: [{ text: cfg.sysPrompt }] }, tools: [{ googleSearch: {} }], contents: recent };
-    const url = 'https://' + host + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(cfg.apiKey);
+  if (cfg.apiKey.startsWith('sk-or-')) {
+    const orHost = ['openrouter', 'ai'].join('.');
+    const orUrl = 'https://' + orHost + '/api/v1/chat/completions';
+    const orModel = cfg.modelName.includes('gemini-3') ? 'openrouter/free' : cfg.modelName;
+    const orMsgs = new Array({ role: 'system', content: fullSystem });
+    cleanMsgs.forEach(m => orMsgs.push({ role: m.role, content: m.content }));
     try {
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const res = await fetch(orUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.apiKey, 'HTTP-Referer': location.href, 'X-Title': 'Agent Memory' },
+        body: JSON.stringify({ model: orModel, messages: orMsgs })
+      });
       const data = await res.json();
-      const parts = data.candidates?.[0]?.content?.parts || [];
-      const textOut = parts.map(p => p.text || '').join('');
-      if (textOut) {
-        reply = textOut;
-        if (model !== cfg.modelName) { localStorage.setItem('cfg_model', model); }
-        break;
-      }
-      reply = '[API Error]: ' + JSON.stringify(data);
+      reply = data.choices && data.choices.at(0) && data.choices.at(0).message ? data.choices.at(0).message.content : ('[API Error]: ' + JSON.stringify(data));
+    } catch (e) { reply = '[Connection Error]: ' + e.message; }
+  } else {
+    const host = ['generativelanguage', 'googleapis', 'com'].join('.');
+    const recent = cleanMsgs.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: new Array({ text: m.content }) }));
+    const url = 'https://' + host + '/v1beta/models/' + encodeURIComponent(cfg.modelName) + ':generateContent?key=' + encodeURIComponent(cfg.apiKey);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ systemInstruction: { parts: new Array({ text: fullSystem }) }, contents: recent })
+      });
+      const data = await res.json();
+      const parts = (data.candidates && data.candidates.at(0) && data.candidates.at(0).content && data.candidates.at(0).content.parts) || new Array();
+      reply = parts.map(p => p.text || '').join('') || ('[API Error]: ' + JSON.stringify(data));
     } catch (e) { reply = '[Connection Error]: ' + e.message; }
   }
   sendBtn.textContent = 'Send';
@@ -150,7 +161,7 @@ async function sendMessage() {
   renderMessages();
 }
 function clearErrors() {
-  messages = messages.filter(m => !m.content.startsWith('[API Error]') && !m.content.startsWith('[Connection Error]') && !m.content.startsWith('{"code":503'));
+  messages = messages.filter(m => !m.content.startsWith('[API Error]') && !m.content.startsWith('[Connection Error]') && !m.content.startsWith('{"code":'));
   saveLocal();
   renderMessages();
   closeSettings();
@@ -163,25 +174,33 @@ function exportMemory() {
   a.click();
 }
 function importMemory(e) {
-  const file = e.target.files[0];
+  const file = e.target.files.item(0);
   if (!file) return;
   const reader = new FileReader();
   reader.onload = () => {
     try {
       const imported = JSON.parse(reader.result);
-      if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); }
-    } catch (err) { alert('Invalid JSON content in file.'); }
+      if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); return; }
+    } catch (err) {}
+    messages.push({ timestamp: new Date().toISOString(), role: 'user', content: reader.result.trim() });
+    saveLocal();
+    renderMessages();
   };
   reader.readAsText(file);
 }
 function openPasteModal() { document.getElementById('pasteBox').value = ''; document.getElementById('pasteModal').style.display = 'flex'; }
 function closePasteModal() { document.getElementById('pasteModal').style.display = 'none'; }
 function importFromPaste() {
+  const raw = document.getElementById('pasteBox').value.trim();
+  if (!raw) return;
   try {
-    const imported = JSON.parse(document.getElementById('pasteBox').value.trim());
-    if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); closePasteModal(); }
-    else { alert('Must be a [...] JSON list.'); }
-  } catch (err) { alert('Invalid JSON pasted.'); }
+    const imported = JSON.parse(raw);
+    if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); closePasteModal(); return; }
+  } catch (err) {}
+  messages.push({ timestamp: new Date().toISOString(), role: 'user', content: raw });
+  saveLocal();
+  renderMessages();
+  closePasteModal();
 }
 function openSettings() {
   const cfg = getConfig();
