@@ -1,0 +1,41 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned Archive
+        run: |
+          xcodebuild -project AgentMemoryApp.xcodeproj \
+            -scheme AgentMemoryApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/AgentMemoryApp.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            archive
+
+      - name: Package into IPA
+        run: |
+          mkdir -p build/Payload
+          cp -r build/AgentMemoryApp.xcarchive/Products/Applications/AgentMemoryApp.app build/Payload/
+          cd build && zip -r AgentMemoryApp.ipa Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentMemoryApp-IPA
+          path: build/AgentMemoryApp.ipa
