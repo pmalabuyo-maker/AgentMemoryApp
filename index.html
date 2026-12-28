@@ -24,7 +24,7 @@
   .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); padding: 20px; justify-content: center; align-items: center; z-index: 10; }
   .modal-card { background: #1c1c1e; padding: 20px; border-radius: 16px; width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 12px; }
   .modal-card input, .modal-card textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #3a3a3c; background: #2c2c2e; color: #fff; font-size: 14px; }
-  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -46,7 +46,6 @@
   <input type="text" id="promptInput" placeholder="Message your agent..." onkeydown="if(event.key==='Enter') sendMessage()">
   <button id="sendBtn" onclick="sendMessage()">Send</button>
 </div>
-
 <div id="pasteModal" class="modal">
   <div class="modal-card">
     <h3 style="margin:0">Paste Memory JSON</h3>
@@ -57,28 +56,22 @@
     </div>
   </div>
 </div>
-
 <div id="settingsModal" class="modal">
   <div class="modal-card">
     <h3 style="margin:0">Agent Config</h3>
     <input type="password" id="apiKey" placeholder="Gemini API Key (AIza...)">
-    <input type="text" id="modelName" placeholder="Model Name (e.g. gemini-3.5-flash-lite)">
+    <input type="text" id="modelName" placeholder="Preferred Model (auto-fallbacks enabled)">
     <textarea id="sysPrompt" rows="4" placeholder="System Prompt / Persona"></textarea>
     <div class="modal-actions">
+      <button onclick="clearErrors()" style="background:#ff453a;color:#fff;border:none;padding:8px 12px;border-radius:8px;">Clear Errors</button>
       <button onclick="closeSettings()" style="background:#3a3a3c;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Close</button>
       <button onclick="saveSettings()" style="background:#0a84ff;color:#fff;border:none;padding:8px 14px;border-radius:8px;">Save</button>
     </div>
   </div>
 </div>
-
 <script>
 let messages = JSON.parse(localStorage.getItem('agent_memory_v1') || '[]');
-const defaults = {
-  apiKey: '',
-  modelName: 'gemini-3.5-flash-lite',
-  sysPrompt: 'You are a helpful AI assistant.'
-};
-
+const defaults = { apiKey: '', modelName: 'gemini-3.5-flash-lite', sysPrompt: 'You are a helpful AI assistant.' };
 function getConfig() {
   return {
     apiKey: localStorage.getItem('cfg_key') || defaults.apiKey,
@@ -86,11 +79,7 @@ function getConfig() {
     sysPrompt: localStorage.getItem('cfg_sys') || defaults.sysPrompt
   };
 }
-
-function saveLocal() {
-  localStorage.setItem('agent_memory_v1', JSON.stringify(messages));
-}
-
+function saveLocal() { localStorage.setItem('agent_memory_v1', JSON.stringify(messages)); }
 function renderMessages(filter = '') {
   const chat = document.getElementById('chat');
   chat.innerHTML = '';
@@ -103,47 +92,69 @@ function renderMessages(filter = '') {
   });
   chat.scrollTop = chat.scrollHeight;
 }
-
+async function getCandidateModels(host, key, preferred) {
+  const list = [preferred];
+  try {
+    const res = await fetch('https://' + host + '/v1beta/models?key=' + encodeURIComponent(key));
+    const data = await res.json();
+    const valid = (data.models || [])
+      .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map(m => m.name.replace('models/', ''))
+      .filter(n => n.includes('flash') || n.includes('lite') || n.includes('hydrogen') || n.includes('gemma'));
+    valid.forEach(n => { if (!list.includes(n)) list.push(n); });
+  } catch (e) {}
+  return list.slice(0, 6);
+}
 async function sendMessage() {
   const input = document.getElementById('promptInput');
+  const sendBtn = document.getElementById('sendBtn');
   const text = input.value.trim();
   if (!text) return;
   const cfg = getConfig();
   if (!cfg.apiKey) { alert('Tap Gear to enter your API key first.'); return; }
-
   input.value = '';
+  sendBtn.textContent = '...';
   messages.push({ timestamp: new Date().toISOString(), role: 'user', content: text });
   saveLocal();
   renderMessages();
-
-  const recent = messages.slice(-10).map(m => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: m.content }]
-  }));
-
+  const cleanMsgs = messages.filter(m => !m.content.startsWith('[API Error]') && !m.content.startsWith('[Connection Error]')).slice(-10);
   const host = ['generativelanguage', 'googleapis', 'com'].join('.');
-  const path = ['/v1beta/models/', encodeURIComponent(cfg.modelName), ':generateContent?key=', encodeURIComponent(cfg.apiKey)].join('');
-  const url = 'https://' + host + path;
-
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: cfg.sysPrompt }] },
-        contents: recent
-      })
-    });
-    const data = await res.json();
-    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || ('[API Error]: ' + JSON.stringify(data));
-    messages.push({ timestamp: new Date().toISOString(), role: 'assistant', content: reply });
-  } catch (e) {
-    messages.push({ timestamp: new Date().toISOString(), role: 'assistant', content: '[Connection Error]: ' + e.message });
+  const modelsToTry = await getCandidateModels(host, cfg.apiKey, cfg.modelName);
+  let reply = '';
+  for (const model of modelsToTry) {
+    const isGemma = model.toLowerCase().includes('gemma');
+    const recent = cleanMsgs.map((m, i) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: (isGemma && i === 0 && cfg.sysPrompt) ? ('Instructions: ' + cfg.sysPrompt + '\n\n' + m.content) : m.content }]
+    }));
+    const payload = isGemma
+      ? { contents: recent }
+      : { systemInstruction: { parts: [{ text: cfg.sysPrompt }] }, tools: [{ googleSearch: {} }], contents: recent };
+    const url = 'https://' + host + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(cfg.apiKey);
+    try {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const data = await res.json();
+      const parts = data.candidates?.[0]?.content?.parts || [];
+      const textOut = parts.map(p => p.text || '').join('');
+      if (textOut) {
+        reply = textOut;
+        if (model !== cfg.modelName) { localStorage.setItem('cfg_model', model); }
+        break;
+      }
+      reply = '[API Error]: ' + JSON.stringify(data);
+    } catch (e) { reply = '[Connection Error]: ' + e.message; }
   }
+  sendBtn.textContent = 'Send';
+  messages.push({ timestamp: new Date().toISOString(), role: 'assistant', content: reply });
   saveLocal();
   renderMessages();
 }
-
+function clearErrors() {
+  messages = messages.filter(m => !m.content.startsWith('[API Error]') && !m.content.startsWith('[Connection Error]') && !m.content.startsWith('{"code":503'));
+  saveLocal();
+  renderMessages();
+  closeSettings();
+}
 function exportMemory() {
   const blob = new Blob([JSON.stringify(messages, null, 2)], { type: 'text/plain' });
   const a = document.createElement('a');
@@ -151,7 +162,6 @@ function exportMemory() {
   a.download = 'agent_memory_backup.txt';
   a.click();
 }
-
 function importMemory(e) {
   const file = e.target.files[0];
   if (!file) return;
@@ -160,11 +170,10 @@ function importMemory(e) {
     try {
       const imported = JSON.parse(reader.result);
       if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); }
-    } catch { alert('Invalid JSON content in file.'); }
+    } catch (err) { alert('Invalid JSON content in file.'); }
   };
   reader.readAsText(file);
 }
-
 function openPasteModal() { document.getElementById('pasteBox').value = ''; document.getElementById('pasteModal').style.display = 'flex'; }
 function closePasteModal() { document.getElementById('pasteModal').style.display = 'none'; }
 function importFromPaste() {
@@ -172,9 +181,8 @@ function importFromPaste() {
     const imported = JSON.parse(document.getElementById('pasteBox').value.trim());
     if (Array.isArray(imported)) { messages = messages.concat(imported); saveLocal(); renderMessages(); closePasteModal(); }
     else { alert('Must be a [...] JSON list.'); }
-  } catch { alert('Invalid JSON pasted.'); }
+  } catch (err) { alert('Invalid JSON pasted.'); }
 }
-
 function openSettings() {
   const cfg = getConfig();
   document.getElementById('apiKey').value = cfg.apiKey;
@@ -189,7 +197,6 @@ function saveSettings() {
   localStorage.setItem('cfg_sys', document.getElementById('sysPrompt').value.trim());
   closeSettings();
 }
-
 renderMessages();
 </script>
 </body>
